@@ -21,7 +21,25 @@ Elsewhere, you will need:
 
 ### Step 2: Configure database
 
-There are two SQL files that will set up the "qlink" database the server needs. The "bootstrap" script will run them both. **WARNING!** Running this script will *delete any previous database* and as such will invalidate any QLink disks you were using to connect to it.
+The "bootstrap" script sets up the "qlink" database the server needs: it provisions the database and the account the server connects as, then loads `schema.sql`. **WARNING!** Running this script will *delete any previous database* and as such will invalidate any QLink disks you were using to connect to it.
+
+### Which MySQL
+
+The privileges file comes in two versions because MySQL changed under it, and
+`bootstrap` picks one by asking the server its version:
+
+| Server | File | Why |
+| --- | --- | --- |
+| MySQL 5.7+ (including 8.x) | `dev_privileges.sql` | `CREATE USER IF NOT EXISTS` exists since 5.7.8; MySQL 8 removed the older form |
+| MySQL 5.5/5.6 (Ubuntu 14.04's `mysql-server`) | `dev_privileges_legacy.sql` | the original `GRANT ... IDENTIFIED BY` statement, which 8.0 rejects |
+
+Both create `qlinkuser`@`localhost` with the password the server's
+`qlink_defaults.properties` uses, and both reset that password if the account
+already exists with a different one, so re-running `bootstrap` leaves working
+credentials rather than an unusable account. The account keeps whatever
+authentication plugin the server defaults to (`caching_sha2_password` on 8.0);
+the bundled Connector/J 8.0.33 negotiates that over TLS with no extra JDBC
+parameters. Measured on MySQL 8.0.40 only — 5.5/5.6/5.7 were not tested here.
 
 ### Step 3: Build
 

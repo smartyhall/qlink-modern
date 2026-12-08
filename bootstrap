@@ -2,5 +2,21 @@
 
 set -e
 
-mysql -uroot < ./dev_privileges.sql
+# MySQL 8.0 removed the GRANT ... IDENTIFIED BY form this project used, and the
+# form that replaced it (CREATE USER IF NOT EXISTS) does not exist before MySQL
+# 5.7.8, which is what Ubuntu 14.04 ships.  Ask the server which one it is and
+# apply the matching file; see the headers of both files for the details.
+version=$(mysql -uroot -N -B -e 'SELECT VERSION()')
+major=${version%%.*}
+rest=${version#*.}
+minor=${rest%%.*}
+
+if [ "$major" -lt 5 ] || { [ "$major" -eq 5 ] && [ "$minor" -lt 7 ]; }; then
+  privileges=./dev_privileges_legacy.sql
+else
+  privileges=./dev_privileges.sql
+fi
+
+echo "MySQL $version: applying $privileges"
+mysql -uroot < "$privileges"
 mysql -uroot -Dqlink < ./schema.sql
