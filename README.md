@@ -30,16 +30,23 @@ The privileges file comes in two versions because MySQL changed under it, and
 
 | Server | File | Why |
 | --- | --- | --- |
-| MySQL 5.7+ (including 8.x) | `dev_privileges.sql` | `CREATE USER IF NOT EXISTS` exists since 5.7.8; MySQL 8 removed the older form |
-| MySQL 5.5/5.6 (Ubuntu 14.04's `mysql-server`) | `dev_privileges_legacy.sql` | the original `GRANT ... IDENTIFIED BY` statement, which 8.0 rejects |
+| MySQL 5.7.8 and newer, including 8.x | `dev_privileges.sql` | `CREATE USER IF NOT EXISTS` arrived in 5.7.8; MySQL 8.0 removed the older `GRANT ... IDENTIFIED BY` form |
+| MySQL 5.7.0-5.7.7, and 5.5/5.6 (Ubuntu 14.04's `mysql-server`) | `dev_privileges_legacy.sql` | 5.7.0-5.7.7 predate `CREATE USER IF NOT EXISTS`; the original `GRANT ... IDENTIFIED BY` statement still works there and on 5.5/5.6, and 8.0 rejects it |
 
-Both create `qlinkuser`@`localhost` with the password the server's
-`qlink_defaults.properties` uses, and both reset that password if the account
-already exists with a different one, so re-running `bootstrap` leaves working
-credentials rather than an unusable account. The account keeps whatever
-authentication plugin the server defaults to (`caching_sha2_password` on 8.0);
-the bundled Connector/J 8.0.33 negotiates that over TLS with no extra JDBC
-parameters. Measured on MySQL 8.0.40 only — 5.5/5.6/5.7 were not tested here.
+The boundary is the patch level, so `bootstrap` compares major, minor and patch.
+
+Both files create `qlinkuser`@`localhost` with the password in
+`qlink_defaults.properties`, and both reset that password if the account already
+exists with a different one, so re-running `bootstrap` leaves working credentials
+rather than an unusable account. Neither file names an authentication plugin: the
+account takes the server's default (`caching_sha2_password` on 8.0,
+`mysql_native_password` on 5.7). `bootstrap` prints the plugin before and after
+provisioning, then tries the password against the server, so the plugin and the
+credentials are observed rather than assumed. The bundled Connector/J 8.0.33
+speaks `caching_sha2_password` over TLS with no extra JDBC parameters.
+
+Measured on MySQL 8.0.40 only. 5.5, 5.6 and 5.7 were not available here: for them
+the only claim is the version in which each statement was introduced.
 
 ### Step 3: Build
 

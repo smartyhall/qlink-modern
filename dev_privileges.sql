@@ -5,30 +5,34 @@
 --
 -- MySQL versions
 -- --------------
--- Needs MySQL 5.7.8 or newer: `CREATE USER IF NOT EXISTS` does not exist before
--- that, and on 5.5/5.6 -- what the Ubuntu 14.04 box in README.md ships -- it is
--- a syntax error, which stops ./bootstrap at its first statement (it runs under
--- `set -e`) and the schema is never loaded.  For those servers use
--- ./dev_privileges_legacy.sql; ./bootstrap picks the right file by itself.
+-- Needs MySQL 5.7.8 or newer.  `CREATE USER IF NOT EXISTS` does not exist before
+-- 5.7.8: on 5.7.0-5.7.7, and on 5.5/5.6 -- what the Ubuntu 14.04 box in README.md
+-- ships -- it is a syntax error, which stops ./bootstrap at its first statement
+-- (it runs under `set -e`) and the schema is never loaded.  ./bootstrap compares
+-- major, minor *and* patch level for that reason, and applies
+-- ./dev_privileges_legacy.sql below 5.7.8.
 --
--- Measured on MySQL 8.0.40 only.  5.7 and 5.5/5.6 were not measured here; what
--- is claimed for them is where the statement was introduced, nothing more.
+-- Measured on MySQL 8.0.40 only: the account is created on a fresh datadir, the
+-- password is reconciled on an existing one, and ./bootstrap prints the plugin
+-- before and after and then tries the password.  5.7 and 5.5/5.6 were not
+-- available here; for them the only claim is the version in which each statement
+-- was introduced.
 --
 -- Authentication plugin
 -- ---------------------
--- The account uses whatever the server's default plugin is: caching_sha2_password
--- on MySQL 8.0, mysql_native_password on 5.7.  Nothing is forced.  Pinning
--- mysql_native_password would be a dead end -- it is deprecated in 8.0, disabled
--- by default in 8.4 and removed in 9.0.
---
--- Forcing it was never necessary: Connector/J 8.0.33, the version this project
--- builds against, does speak caching_sha2_password.  Two things it needs are
--- worth knowing, because a failure of either looks like "the password is wrong":
+-- The account uses the server's default plugin: caching_sha2_password on MySQL
+-- 8.0, mysql_native_password on 5.7.  This file never names a plugin.  Pinning
+-- mysql_native_password would be a dead end -- deprecated in 8.0, disabled by
+-- default in 8.4, removed in 9.0 -- and it was never necessary: the driver this
+-- project builds against, Connector/J 8.0.33, speaks caching_sha2_password.  Two
+-- conditions it needs are worth knowing, because failing either looks like "the
+-- password is wrong":
 --
 --   * TLS.  The shipped JDBC URL does not disable it, so Connector/J negotiates
 --     TLS (measured: TLS_AES_256_GCM_SHA384) and authenticates over it with no
---     extra parameters.  `verifyServerCertificate`/`sslMode=VERIFY_CA` is what
---     fails against MySQL's auto-generated self-signed certificate.
+--     extra parameters.  What fails is certificate *verification*:
+--     sslMode=VERIFY_CA against MySQL's auto-generated self-signed certificate
+--     gives SQLState 08S01.
 --   * On a non-TLS connection the server's RSA public key is needed to send the
 --     password, so `useSSL=false` without `allowPublicKeyRetrieval=true` fails
 --     with "Public Key Retrieval is not allowed" on any connection that is not
@@ -47,15 +51,28 @@
 -- agree.
 --
 -- The authentication plugin is deliberately not touched on an account that
--- already exists: ALTER USER ... IDENTIFIED BY changes the password in the
--- account's current plugin, so an account created by an older version of this
--- file stays on mysql_native_password.  That is harmless on 8.0 but a MySQL 8.4
--- server disables that plugin, so on such an upgrade drop the account once and
--- rerun:
+-- already exists.  ALTER USER ... IDENTIFIED BY changes the password *in the
+-- account's current plugin*; it does not move the account onto the server's
+-- default.  That is harmless on 8.0, but MySQL 8.4 disables
+-- mysql_native_password by default, so an account created by an older version of
+-- this file can stop working on an upgrade.  ./bootstrap prints the plugin
+-- before and after this file runs, so the state is observed rather than assumed.
+-- On an 8.x server, move the account onto the default plugin, which keeps it:
+--
+--   ALTER USER 'qlinkuser'@'localhost'
+--     IDENTIFIED WITH caching_sha2_password BY 'qlinkpass';
+--
+-- or drop it and re-run ./bootstrap, which recreates it on the default plugin:
 --
 --   DROP USER 'qlinkuser'@'localhost';
 --
--- A fresh run always creates the account with the server's default plugin.
+-- Only the first form needs MySQL 8.0 (the plugin does not exist on 5.7); the
+-- second works on every version this file supports.  Neither touches the `qlink`
+-- data, and nothing needs to be re-provisioned after either one except this file.
+--
+-- FLUSH PRIVILEGES is not required after account DDL on 8.0, and COMMIT has no
+-- effect on it; both are kept from the project's original statement and are
+-- harmless.
 CREATE DATABASE IF NOT EXISTS `qlink`;
 
 CREATE USER IF NOT EXISTS 'qlinkuser'@'localhost' IDENTIFIED BY 'qlinkpass';

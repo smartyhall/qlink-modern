@@ -4,19 +4,57 @@ set -e
 
 # MySQL 8.0 removed the GRANT ... IDENTIFIED BY form this project used, and the
 # form that replaced it (CREATE USER IF NOT EXISTS) does not exist before MySQL
-# 5.7.8, which is what Ubuntu 14.04 ships.  Ask the server which one it is and
-# apply the matching file; see the headers of both files for the details.
+# 5.7.8 -- which the Ubuntu 14.04 box in README.md predates.  Ask the server which
+# one it is and apply the matching file; see the headers of both files.
+#
+# The patch level is part of the comparison on purpose: 5.7.0 to 5.7.7 are 5.7
+# servers and still reject CREATE USER IF NOT EXISTS, so deciding on major.minor
+# alone would send them the file that cannot run and, under `set -e`, stop before
+# the schema loads.
 version=$(mysql -uroot -N -B -e 'SELECT VERSION()')
-major=${version%%.*}
-rest=${version#*.}
-minor=${rest%%.*}
+# A server can report "5.7.44-log", "8.0.40-0ubuntu0.22.04.1" or "10.11.6-MariaDB":
+# drop the suffix, then read the three numeric parts and ignore anything else.
+base=${version%%-*}
+IFS=. read -r major minor patch <<< "$base"
+major=${major%%[!0-9]*}; major=${major:-0}
+minor=${minor%%[!0-9]*}; minor=${minor:-0}
+patch=${patch%%[!0-9]*}; patch=${patch:-0}
 
-if [ "$major" -lt 5 ] || { [ "$major" -eq 5 ] && [ "$minor" -lt 7 ]; }; then
+if [ "$major" -lt 5 ] || { [ "$major" -eq 5 ] && { [ "$minor" -lt 7 ] || { [ "$minor" -eq 7 ] && [ "$patch" -lt 8 ]; }; }; }; then
   privileges=./dev_privileges_legacy.sql
 else
   privileges=./dev_privileges.sql
 fi
 
+# The account's authentication plugin, as the server reports it.  Empty means the
+# account does not exist yet (or the query failed and said nothing).
+plugin() {
+  mysql -uroot -N -B -e \
+    "SELECT plugin FROM mysql.user WHERE user='qlinkuser' AND host='localhost'" \
+    2>/dev/null || true
+}
+
+before=$(plugin)
 echo "MySQL $version: applying $privileges"
 mysql -uroot < "$privileges"
+after=$(plugin)
+echo "authentication plugin for 'qlinkuser'@'localhost': ${before:-<account absent>} -> ${after:-<not reported>}"
+
+# Neither privileges file names a plugin, so the plugin above is the server's own
+# default (or whatever an older run left).  Say so out loud: a plugin Connector/J
+# 8.0.33 cannot speak would otherwise only show up as "access denied".
+case "$after" in
+  caching_sha2_password|mysql_native_password) ;;
+  "") echo "warning: could not read the account's plugin; check mysql.user by hand" >&2 ;;
+  *) echo "warning: 'qlinkuser'@'localhost' uses '$after'; Connector/J 8.0.33 speaks caching_sha2_password and mysql_native_password only" >&2 ;;
+esac
+
+# The password is checked against the server, not against the file: this is the
+# same username and password the Java server reads from qlink_defaults.properties.
+if mysql -uqlinkuser -pqlinkpass -e 'SELECT 1' >/dev/null 2>&1; then
+  echo "credential check: 'qlinkuser'@'localhost' authenticates with the password the server uses"
+else
+  echo "warning: 'qlinkuser'@'localhost' did not authenticate; it may lack an entry for this host (see skip_name_resolve in dev_privileges.sql)" >&2
+fi
+
 mysql -uroot -Dqlink < ./schema.sql
