@@ -57,4 +57,23 @@ else
   echo "warning: 'qlinkuser'@'localhost' did not authenticate; it may lack an entry for this host (see skip_name_resolve in dev_privileges.sql)" >&2
 fi
 
+# schema.sql begins with DROP TABLE IF EXISTS, so it is first-time initialisation and
+# never an upgrade, migration or repair step: applied to a database that already has
+# accounts it deletes every account, message and room row.  Refuse that, and point at
+# the half of this script that is safe to re-run on an established installation.
+has_accounts=0
+if mysql -uroot -N -B -e \
+    "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='qlink' AND table_name='accounts'" \
+    2>/dev/null | grep -qx 1; then
+  has_accounts=$(mysql -uroot -N -B -e 'SELECT COUNT(*) FROM qlink.accounts' 2>/dev/null || echo 0)
+fi
+if [ "${has_accounts:-0}" != "0" ] && [ "${QLINK_REINIT:-0}" != "1" ]; then
+  echo "refusing to load schema.sql: the qlink database already holds $has_accounts account(s)," >&2
+  echo "and schema.sql drops every table.  bootstrap is for a new server, not an upgrade." >&2
+  echo "For this installation apply only the privileges file, which changes no table:" >&2
+  echo "  mysql -uroot < $privileges" >&2
+  echo "To rebuild a disposable database on purpose: QLINK_REINIT=1 $0" >&2
+  exit 1
+fi
+
 mysql -uroot -Dqlink < ./schema.sql

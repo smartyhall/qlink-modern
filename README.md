@@ -19,9 +19,29 @@ Elsewhere, you will need:
  * MySQL installed and running with default configuration
  * node.js installed
 
-### Step 2: Configure database
+### Step 2: Configure database (a new server only)
 
-The "bootstrap" script sets up the "qlink" database the server needs: it provisions the database and the account the server connects as, then loads `schema.sql`. **WARNING!** Running this script will *delete any previous database* and as such will invalidate any QLink disks you were using to connect to it.
+The "bootstrap" script prepares a **new** installation: it provisions the `qlink`
+database and the account the server connects as, then loads `schema.sql`.
+`schema.sql` starts with `DROP TABLE IF EXISTS`, so it destroys every table — every
+account, message and room row — already in the database.
+
+**Do not run `bootstrap` against a database that holds data.** It is first-time setup,
+not a migration, an upgrade or a repair step, and no option makes it preserve existing
+accounts. `bootstrap` now checks `qlink.accounts` and refuses to load `schema.sql` when
+the table holds rows; `QLINK_REINIT=1 ./bootstrap` overrides the check for a deliberate
+rebuild of a disposable database.
+
+On an existing installation, apply only the privileges file, which changes no table:
+
+```
+mysql -uroot < ./dev_privileges.sql
+```
+
+That is also the right command after a MySQL upgrade, because it recreates or reconciles
+the account and leaves the data alone. Notes on a database that already exists: make a
+backup first (`mysqldump qlink > qlink-backup.sql`), and if the account was created by an
+older version of this file, see the plugin section of `dev_privileges.sql`.
 
 ### Which MySQL
 
@@ -47,6 +67,16 @@ speaks `caching_sha2_password` over TLS with no extra JDBC parameters.
 
 Measured on MySQL 8.0.40 only. 5.5, 5.6 and 5.7 were not available here: for them
 the only claim is the version in which each statement was introduced.
+
+The plugin lifecycle above is from the MySQL manual and release notes, not from a
+measurement here: `caching_sha2_password` became the 8.0 default and needs a secure
+connection or RSA key exchange (manual 8.4.1.2); `mysql_native_password` is deprecated
+as of 8.0.34, disabled by default in 8.4 and removed in 9.0 (manual 8.4.1.1; 8.4.0
+release notes); `CREATE USER … IF NOT EXISTS` arrived in 5.7.8 (5.7.8 release notes,
+WL#8540). What was measured on 8.0.40 is narrower and is recorded in the file headers:
+the account is created on a fresh datadir, its password is reconciled on an existing
+one, the account lands on `caching_sha2_password`, and Connector/J 8.0.33 authenticates
+over TLS (`TLS_AES_256_GCM_SHA384`) with no extra JDBC parameters.
 
 ### Step 3: Build
 
