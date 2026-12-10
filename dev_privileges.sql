@@ -1,5 +1,87 @@
+-- Provisions the `qlink` database and the account the server connects with.
+-- ./bootstrap runs this file, or you can run it directly:
+--
+--   mysql -uroot < ./dev_privileges.sql
+--
+-- MySQL versions
+-- --------------
+-- Needs MySQL 5.7.8 or newer.  `CREATE USER IF NOT EXISTS` does not exist before
+-- 5.7.8: on 5.7.0-5.7.7, and on 5.5/5.6 -- what the Ubuntu 14.04 box in README.md
+-- ships -- it is a syntax error, which stops ./bootstrap at its first statement
+-- (it runs under `set -e`) and the schema is never loaded.  ./bootstrap compares
+-- major, minor *and* patch level for that reason, and applies
+-- ./dev_privileges_legacy.sql below 5.7.8.
+--
+-- Measured on MySQL 8.0.40 only: the account is created on a fresh datadir, the
+-- password is reconciled on an existing one, and ./bootstrap prints the plugin
+-- before and after and then tries the password.  5.7 and 5.5/5.6 were not
+-- available here; for them the only claim is the version in which each statement
+-- was introduced.
+--
+-- Authentication plugin
+-- ---------------------
+-- The account uses the server's default plugin: caching_sha2_password on MySQL
+-- 8.0, mysql_native_password on 5.7.  This file never names a plugin.  Pinning
+-- mysql_native_password would be a dead end -- deprecated in 8.0, disabled by
+-- default in 8.4, removed in 9.0 -- and it was never necessary: the driver this
+-- project builds against, Connector/J 8.0.33, speaks caching_sha2_password.  Two
+-- conditions it needs are worth knowing, because failing either looks like "the
+-- password is wrong":
+--
+--   * TLS.  The shipped JDBC URL does not disable it, so Connector/J negotiates
+--     TLS (measured: TLS_AES_256_GCM_SHA384) and authenticates over it with no
+--     extra parameters.  What fails is certificate *verification*:
+--     sslMode=VERIFY_CA against MySQL's auto-generated self-signed certificate
+--     gives SQLState 08S01.
+--   * On a non-TLS connection the server's RSA public key is needed to send the
+--     password, so `useSSL=false` without `allowPublicKeyRetrieval=true` fails
+--     with "Public Key Retrieval is not allowed" on any connection that is not
+--     already in the server's authentication cache.
+--
+-- If the server runs with skip_name_resolve=ON, a client connecting to
+-- 127.0.0.1 no longer matches 'localhost' and needs its own account entry.
+--
+-- Re-running
+-- ----------
+-- The file is idempotent, and it reconciles an account that already exists with
+-- a different password.  CREATE USER IF NOT EXISTS on its own would leave such
+-- an account untouched and still report success, while the server kept trying
+-- the password in qlink_defaults.properties; the ALTER USER below resets the
+-- password on every run, so after ./bootstrap the credentials on both sides
+-- agree.
+--
+-- The authentication plugin is deliberately not touched on an account that
+-- already exists.  ALTER USER ... IDENTIFIED BY changes the password *in the
+-- account's current plugin*; it does not move the account onto the server's
+-- default.  That is harmless on 8.0, but MySQL 8.4 disables
+-- mysql_native_password by default, so an account created by an older version of
+-- this file can stop working on an upgrade.  ./bootstrap prints the plugin
+-- before and after this file runs, so the state is observed rather than assumed.
+-- On an 8.x server, move the account onto the default plugin, which keeps it:
+--
+--   ALTER USER 'qlinkuser'@'localhost'
+--     IDENTIFIED WITH caching_sha2_password BY 'qlinkpass';
+--
+-- To move an account that cannot be altered in place, drop it and apply this file
+-- again.  Do not reach for ./bootstrap here: it refuses to load schema.sql once
+-- the qlink database holds any table, which is the guard doing its job, and a
+-- refused bootstrap reads like a failure when only the account needed recreating.
+--
+--   DROP USER 'qlinkuser'@'localhost';
+--   mysql -uroot < ./dev_privileges.sql
+--
+-- Only the ALTER USER form needs MySQL 8.0 (the plugin does not exist on 5.7).
+-- Neither form touches the `qlink` data, and nothing else needs to be re-run
+-- afterwards except this file.
+--
+-- FLUSH PRIVILEGES is not required after account DDL on 8.0, and COMMIT has no
+-- effect on it; both are kept from the project's original statement and are
+-- harmless.
 CREATE DATABASE IF NOT EXISTS `qlink`;
 
-GRANT ALL ON `qlink`.* TO 'qlinkuser'@'localhost' IDENTIFIED BY 'qlinkpass';
+CREATE USER IF NOT EXISTS 'qlinkuser'@'localhost' IDENTIFIED BY 'qlinkpass';
+ALTER USER 'qlinkuser'@'localhost' IDENTIFIED BY 'qlinkpass';
+
+GRANT ALL ON `qlink`.* TO 'qlinkuser'@'localhost';
 FLUSH PRIVILEGES;
 COMMIT;

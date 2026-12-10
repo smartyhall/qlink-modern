@@ -2,5 +2,111 @@
 
 set -e
 
-mysql -uroot < ./dev_privileges.sql
+# MySQL 8.0 removed the GRANT ... IDENTIFIED BY form this project used, and the
+# form that replaced it (CREATE USER IF NOT EXISTS) does not exist before MySQL
+# 5.7.8 -- which the Ubuntu 14.04 box in README.md predates.  Ask the server which
+# one it is and apply the matching file; see the headers of both files.
+#
+# The patch level is part of the comparison on purpose: 5.7.0 to 5.7.7 are 5.7
+# servers and still reject CREATE USER IF NOT EXISTS, so deciding on major.minor
+# alone would send them the file that cannot run and, under `set -e`, stop before
+# the schema loads.
+version=$(mysql -uroot -N -B -e 'SELECT VERSION()')
+# A server can report "5.7.44-log", "8.0.40-0ubuntu0.22.04.1" or "10.11.6-MariaDB":
+# drop the suffix, then read the three numeric parts and ignore anything else.
+base=${version%%-*}
+IFS=. read -r major minor patch <<< "$base"
+major=${major%%[!0-9]*}; major=${major:-0}
+minor=${minor%%[!0-9]*}; minor=${minor:-0}
+patch=${patch%%[!0-9]*}; patch=${patch:-0}
+
+if [ "$major" -lt 5 ] || { [ "$major" -eq 5 ] && { [ "$minor" -lt 7 ] || { [ "$minor" -eq 7 ] && [ "$patch" -lt 8 ]; }; }; }; then
+  privileges=./dev_privileges_legacy.sql
+else
+  privileges=./dev_privileges.sql
+fi
+
+# The account's authentication plugin, as the server reports it.  Empty means the
+# account does not exist yet (or the query failed and said nothing).
+plugin() {
+  mysql -uroot -N -B -e \
+    "SELECT plugin FROM mysql.user WHERE user='qlinkuser' AND host='localhost'" \
+    2>/dev/null || true
+}
+
+before=$(plugin)
+echo "MySQL $version: applying $privileges"
+mysql -uroot < "$privileges"
+after=$(plugin)
+echo "authentication plugin for 'qlinkuser'@'localhost': ${before:-<account absent>} -> ${after:-<not reported>}"
+
+# Neither privileges file names a plugin, so the plugin above is the server's own
+# default (or whatever an older run left).  Say so out loud: a plugin Connector/J
+# 8.0.33 cannot speak would otherwise only show up as "access denied".
+case "$after" in
+  caching_sha2_password|mysql_native_password) ;;
+  "") echo "warning: could not read the account's plugin; check mysql.user by hand" >&2 ;;
+  *) echo "warning: 'qlinkuser'@'localhost' uses '$after'; Connector/J 8.0.33 speaks caching_sha2_password and mysql_native_password only" >&2 ;;
+esac
+
+# The password is checked against the server, not against the file: this is the
+# same username and password the Java server reads from qlink_defaults.properties.
+if mysql -uqlinkuser -pqlinkpass -e 'SELECT 1' >/dev/null 2>&1; then
+  echo "credential check: 'qlinkuser'@'localhost' authenticates with the password the server uses"
+else
+  echo "warning: 'qlinkuser'@'localhost' did not authenticate; it may lack an entry for this host (see skip_name_resolve in dev_privileges.sql)" >&2
+fi
+
+# schema.sql begins with DROP TABLE IF EXISTS: it is first-time initialisation and
+# never an upgrade, migration or repair step.  Applied to an existing qlink schema
+# it deletes every account, message, room and bulletin row -- including on an
+# installation whose accounts table happens to be empty and whose messages, boards
+# or room log are not.  The guard therefore refuses whenever the database holds any
+# table at all, and says how many rows it found.
+#
+# A failed inspection is not an answer.  A `mysql` call that exits non-zero, or
+# prints something that is not a row count, leaves the state unknown, and the safe
+# reading of "unknown" is "there may be data", never "there is none".  Every query
+# below is checked instead of being defaulted to 0.
+inspect() {
+  mysql -uroot -N -B -e "$1"
+}
+
+schema_tables=0
+schema_rows=0
+if ! raw_tables=$(inspect "SELECT table_name FROM information_schema.tables WHERE table_schema='qlink'"); then
+  echo "refusing to load schema.sql: the qlink database could not be inspected." >&2
+  echo "A failed inspection does not prove the database is empty.  Nothing was changed." >&2
+  exit 1
+fi
+# The client itself is not a constant: on this platform `mysql -N -B` ends each
+# row with CRLF, and a name carrying a stray CR is not the table it names
+# (measured here: `ERROR 1103 Incorrect table name 'accounts\r'`).  Stripping CR is
+# done after the exit status was checked, so it cannot hide a failed query.
+table_list=$(printf '%s\n' "$raw_tables" | tr -d '\r')
+for table in $table_list; do
+  schema_tables=$((schema_tables + 1))
+  if ! count=$(inspect "SELECT COUNT(*) FROM \`qlink\`.\`$table\`"); then
+    echo "refusing to load schema.sql: could not count rows in qlink.$table." >&2
+    echo "An unreadable table does not prove the database is empty.  Nothing was changed." >&2
+    exit 1
+  fi
+  case "$count" in
+    ''|*[!0-9]*)
+      echo "refusing to load schema.sql: qlink.$table answered '$count' instead of a row count." >&2
+      echo "Nothing was changed." >&2
+      exit 1
+      ;;
+  esac
+  schema_rows=$((schema_rows + count))
+done
+if [ "$schema_tables" -gt 0 ] && [ "${QLINK_REINIT:-0}" != "1" ]; then
+  echo "refusing to load schema.sql: the qlink database already holds $schema_tables table(s) and $schema_rows row(s)," >&2
+  echo "and schema.sql drops every table.  bootstrap is for a new server, not an upgrade." >&2
+  echo "For this installation apply only the privileges file, which changes no table:" >&2
+  echo "  mysql -uroot < $privileges" >&2
+  echo "To rebuild a disposable database on purpose: QLINK_REINIT=1 $0" >&2
+  exit 1
+fi
+
 mysql -uroot -Dqlink < ./schema.sql
