@@ -62,13 +62,17 @@
 --   ALTER USER 'qlinkuser'@'localhost'
 --     IDENTIFIED WITH caching_sha2_password BY 'qlinkpass';
 --
--- or drop it and re-run ./bootstrap, which recreates it on the default plugin:
+-- To move an account that cannot be altered in place, drop it and apply this file
+-- again.  Do not reach for ./bootstrap here: it refuses to load schema.sql once
+-- the qlink database holds any table, which is the guard doing its job, and a
+-- refused bootstrap reads like a failure when only the account needed recreating.
 --
 --   DROP USER 'qlinkuser'@'localhost';
+--   mysql -uroot < ./dev_privileges.sql
 --
--- Only the first form needs MySQL 8.0 (the plugin does not exist on 5.7); the
--- second works on every version this file supports.  Neither touches the `qlink`
--- data, and nothing needs to be re-provisioned after either one except this file.
+-- Only the ALTER USER form needs MySQL 8.0 (the plugin does not exist on 5.7).
+-- Neither form touches the `qlink` data, and nothing else needs to be re-run
+-- afterwards except this file.
 --
 -- FLUSH PRIVILEGES is not required after account DDL on 8.0, and COMMIT has no
 -- effect on it; both are kept from the project's original statement and are

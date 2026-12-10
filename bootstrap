@@ -57,18 +57,46 @@ else
   echo "warning: 'qlinkuser'@'localhost' did not authenticate; it may lack an entry for this host (see skip_name_resolve in dev_privileges.sql)" >&2
 fi
 
-# schema.sql begins with DROP TABLE IF EXISTS, so it is first-time initialisation and
-# never an upgrade, migration or repair step: applied to a database that already has
-# accounts it deletes every account, message and room row.  Refuse that, and point at
-# the half of this script that is safe to re-run on an established installation.
-has_accounts=0
-if mysql -uroot -N -B -e \
-    "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='qlink' AND table_name='accounts'" \
-    2>/dev/null | grep -qx 1; then
-  has_accounts=$(mysql -uroot -N -B -e 'SELECT COUNT(*) FROM qlink.accounts' 2>/dev/null || echo 0)
+# schema.sql begins with DROP TABLE IF EXISTS: it is first-time initialisation and
+# never an upgrade, migration or repair step.  Applied to an existing qlink schema
+# it deletes every account, message, room and bulletin row -- including on an
+# installation whose accounts table happens to be empty and whose messages, boards
+# or room log are not.  The guard therefore refuses whenever the database holds any
+# table at all, and says how many rows it found.
+#
+# A failed inspection is not an answer.  A `mysql` call that exits non-zero, or
+# prints something that is not a row count, leaves the state unknown, and the safe
+# reading of "unknown" is "there may be data", never "there is none".  Every query
+# below is checked instead of being defaulted to 0.
+inspect() {
+  mysql -uroot -N -B -e "$1"
+}
+
+schema_tables=0
+schema_rows=0
+if ! table_list=$(inspect "SELECT table_name FROM information_schema.tables WHERE table_schema='qlink'"); then
+  echo "refusing to load schema.sql: the qlink database could not be inspected." >&2
+  echo "A failed inspection does not prove the database is empty.  Nothing was changed." >&2
+  exit 1
 fi
-if [ "${has_accounts:-0}" != "0" ] && [ "${QLINK_REINIT:-0}" != "1" ]; then
-  echo "refusing to load schema.sql: the qlink database already holds $has_accounts account(s)," >&2
+for table in $table_list; do
+  schema_tables=$((schema_tables + 1))
+  if ! count=$(inspect "SELECT COUNT(*) FROM \`qlink\`.\`$table\`"); then
+    echo "refusing to load schema.sql: could not count rows in qlink.$table." >&2
+    echo "An unreadable table does not prove the database is empty.  Nothing was changed." >&2
+    exit 1
+  fi
+  case "$count" in
+    ''|*[!0-9]*)
+      echo "refusing to load schema.sql: qlink.$table answered '$count' instead of a row count." >&2
+      echo "Nothing was changed." >&2
+      exit 1
+      ;;
+  esac
+  schema_rows=$((schema_rows + count))
+done
+if [ "$schema_tables" -gt 0 ] && [ "${QLINK_REINIT:-0}" != "1" ]; then
+  echo "refusing to load schema.sql: the qlink database already holds $schema_tables table(s) and $schema_rows row(s)," >&2
   echo "and schema.sql drops every table.  bootstrap is for a new server, not an upgrade." >&2
   echo "For this installation apply only the privileges file, which changes no table:" >&2
   echo "  mysql -uroot < $privileges" >&2
