@@ -52,12 +52,16 @@ case "$sql" in
       inspect-fails) echo "stub: information_schema is unreadable" >&2; exit 1 ;;
       no-schema) exit 0 ;;
       empty|partial|populated|unreadable|bad-count) printf 'accounts\nmessages\n'; exit 0 ;;
+      # Windows' mysql client ends each row with CRLF; the guard has to strip the
+      # CR, or the name it builds is not the table it names.
+      crlf) printf 'accounts\r\nmessages\r\n'; exit 0 ;;
       *) echo "stub: unknown scenario $QL_SCENARIO" >&2; exit 1 ;;
     esac ;;
   *"SELECT COUNT(*) FROM"*)
     table=$(printf '%s' "$sql" | sed -n 's/.*`qlink`\.`\([^`]*\)`.*/\1/p')
     case "$QL_SCENARIO:$table" in
       empty:*) echo 0 ;;
+      crlf:*) echo 0 ;;
       partial:accounts) echo 0 ;;
       partial:messages) echo 3 ;;
       populated:accounts) echo 1 ;;
@@ -133,6 +137,8 @@ expect partial 1 no "2 table(s) and 3 row(s)"
 # Empty accounts table and nothing else: bootstrap is still not an upgrade path,
 # and silently recreating an initialised schema hides that the state was there.
 expect empty 1 no "2 table(s) and 0 row(s)"
+# CRLF-terminated table names are still table names (Windows mysql client).
+expect crlf 1 no "2 table(s) and 0 row(s)"
 # Rows present, no override.
 expect populated 1 no "2 table(s) and 1 row(s)"
 # Rows present, explicit override: the only way through.
