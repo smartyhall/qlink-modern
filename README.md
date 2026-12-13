@@ -37,10 +37,12 @@ privileges file, so a refused bootstrap leaves the server as it found it: no dat
 created, no account created or altered, no table written. `QLINK_REINIT=1 ./bootstrap`
 is the only override, for a deliberate rebuild of a disposable database.
 
-On an existing installation, apply only the privileges file, which changes no table:
+On an existing installation, apply only the privileges file, which changes no table.
+Use the one for the server's version (see "Which MySQL" below):
 
 ```
-mysql -uroot < ./dev_privileges.sql
+mysql -uroot < ./dev_privileges.sql         # MySQL 5.7.8 and newer, including 8.x
+mysql -uroot < ./dev_privileges_legacy.sql  # MySQL 5.5, 5.6, 5.7.0-5.7.7
 ```
 
 That is also the right command after a MySQL upgrade, because it recreates or reconciles
@@ -63,9 +65,18 @@ The boundary is the patch level, so `bootstrap` compares major, minor and patch.
 Both files create the `qlink` database and `qlinkuser`@`localhost` with the password
 in `qlink_defaults.properties`, and both reset that password if the account already
 exists with a different one, so re-running `bootstrap` leaves working credentials
-rather than an unusable account. Neither file names an authentication plugin: the
-account takes the server's default (`caching_sha2_password` on 8.0,
-`mysql_native_password` on 5.7). `bootstrap` prints the plugin before and after
+rather than an unusable account. Neither file names an authentication plugin, and the
+plugin depends on whether the account already exists:
+
+* **New account.** It takes the server's default: `caching_sha2_password` on 8.0,
+  `mysql_native_password` on 5.7.
+* **Existing account.** It keeps the plugin it already has. `ALTER USER ... IDENTIFIED BY`
+  changes the password in the current plugin; it does not move the account onto the
+  server default. An account created by the original `GRANT ... IDENTIFIED BY` statement
+  therefore stays on `mysql_native_password` on 8.0 until it is moved on purpose (see
+  the plugin section of `dev_privileges.sql`).
+
+`bootstrap` prints the plugin before and after
 provisioning, then tries the password against the server, so the plugin and the
 credentials are observed rather than assumed. The bundled Connector/J 8.0.33
 speaks `caching_sha2_password` over TLS with no extra JDBC parameters.
