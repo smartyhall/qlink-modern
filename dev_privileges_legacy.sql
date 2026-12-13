@@ -14,13 +14,20 @@
 -- when it already exists, which is the same reconciliation dev_privileges.sql
 -- performs with ALTER USER.
 --
+-- CREATE DATABASE is here, as it was in the project's original dev_privileges.sql:
+-- GRANT ... ON `qlink`.* records a database-level privilege but does not create the
+-- database, so without this line the schema load (`mysql -Dqlink`) fails on a new
+-- server.  MySQL 8's file has the same statement.
+--
 -- It does not choose a plugin, either: on 5.x the account lands on the plugin the
 -- server uses for this form, which is mysql_native_password on every 5.x server.
 -- That is correct there, and it is the reason an account carried over to 8.4 can
 -- need the move described in dev_privileges.sql.
 --
--- Not measured: no MySQL 5.5/5.6/5.7 server was available.  The statement is the
--- project's original, unmodified.
+-- Not measured: no MySQL 5.5/5.6/5.7 server was available.  CREATE DATABASE and
+-- the GRANT are the project's original statements, unmodified.
+CREATE DATABASE IF NOT EXISTS `qlink`;
+
 GRANT ALL ON `qlink`.* TO 'qlinkuser'@'localhost' IDENTIFIED BY 'qlinkpass';
 FLUSH PRIVILEGES;
 COMMIT;

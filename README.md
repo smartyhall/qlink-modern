@@ -28,9 +28,14 @@ account, message and room row — already in the database.
 
 **Do not run `bootstrap` against a database that holds data.** It is first-time setup,
 not a migration, an upgrade or a repair step, and no option makes it preserve existing
-accounts. `bootstrap` now checks `qlink.accounts` and refuses to load `schema.sql` when
-the table holds rows; `QLINK_REINIT=1 ./bootstrap` overrides the check for a deliberate
-rebuild of a disposable database.
+accounts. `bootstrap` refuses whenever the `qlink` database holds **any** table, not
+only rows in `accounts`: an installation with an empty `accounts` table and messages,
+boards or a room log beside it is still somebody's data. It also refuses when it cannot
+inspect the database, or when a table answers with something that is not a row count —
+a failed inspection does not prove the database is empty. The guard runs before the
+privileges file, so a refused bootstrap leaves the server as it found it: no database
+created, no account created or altered, no table written. `QLINK_REINIT=1 ./bootstrap`
+is the only override, for a deliberate rebuild of a disposable database.
 
 On an existing installation, apply only the privileges file, which changes no table:
 
@@ -55,8 +60,8 @@ The privileges file comes in two versions because MySQL changed under it, and
 
 The boundary is the patch level, so `bootstrap` compares major, minor and patch.
 
-Both files create `qlinkuser`@`localhost` with the password in
-`qlink_defaults.properties`, and both reset that password if the account already
+Both files create the `qlink` database and `qlinkuser`@`localhost` with the password
+in `qlink_defaults.properties`, and both reset that password if the account already
 exists with a different one, so re-running `bootstrap` leaves working credentials
 rather than an unusable account. Neither file names an authentication plugin: the
 account takes the server's default (`caching_sha2_password` on 8.0,
@@ -65,8 +70,17 @@ provisioning, then tries the password against the server, so the plugin and the
 credentials are observed rather than assumed. The bundled Connector/J 8.0.33
 speaks `caching_sha2_password` over TLS with no extra JDBC parameters.
 
-Measured on MySQL 8.0.40 only. 5.5, 5.6 and 5.7 were not available here: for them
-the only claim is the version in which each statement was introduced.
+Measured on MySQL 8.0.40 only, including the complete first-time path from an empty
+data directory: `bootstrap` creates the database and the account, prints the plugin,
+checks the password, then loads `schema.sql`, and the server connects with the bundled
+Connector/J afterwards. 5.5, 5.6 and 5.7 were not available here: for them the only
+claim is the version in which each statement was introduced. `dev_privileges_legacy.sql`
+is never chosen by an 8.0 server (it uses the removed `GRANT ... IDENTIFIED BY` form),
+so its `CREATE DATABASE` line is checked by reading it, not by running it.
+
+The Docker entry point (`dockerrun`) does not use this script and applies `schema.sql`
+on every container start, which destroys an existing database. That behaviour is
+documented in the entry point itself and is deliberately not changed here.
 
 The plugin lifecycle above is from the MySQL manual and release notes, not from a
 measurement here: `caching_sha2_password` became the 8.0 default and needs a secure

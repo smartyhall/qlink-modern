@@ -1,14 +1,19 @@
 #!/bin/bash
 
-# Regression tests for the schema guard in ./bootstrap (modern server).
+# Regression tests for the schema guard in ./bootstrap (baseline server).
 #
 # The guard decides whether `bootstrap` may load schema.sql, which starts with
 # DROP TABLE IF EXISTS.  Getting that decision wrong destroys data, so each case
 # below builds a throwaway directory with a stub `mysql` that answers the guard's
-# queries from a scenario, runs ./bootstrap there, and checks two things:
+# queries from a scenario, runs ./bootstrap there, and checks three things:
 #
-#   * the exit status, and
-#   * whether schema.sql was loaded at all (the stub records that).
+#   * the exit status,
+#   * whether schema.sql was loaded at all (the stub records that), and
+#   * whether the privileges file ran (the stub records that too).
+#
+# The last check is the ordering one: a refused bootstrap must not create the
+# database or reset the account's password, so the privileges file may only run
+# when the schema is loaded.  Every case asserts that equality.
 #
 # No MySQL server and no real database is involved, so this runs anywhere bash
 # runs.  The cases are the two ways an inspection can go wrong (the query fails,
@@ -18,8 +23,7 @@
 #
 #   bash bootstrap-guard.test.sh
 #
-# The same cases exist in the qlink fork (baseline), whose guard is the same
-# shell code; the two servers differ in the application, not in this script.
+# The same file exists in the qlink-modern fork, which runs the same guard.
 
 set -u
 
@@ -43,8 +47,15 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# No -e: this is `mysql -uroot < ./dev_privileges*.sql`, the provisioning step.
+# Keep what it was handed, so the test can see whether it ran and which file it was.
+if [ -z "$sql" ]; then
+  cat > "$QL_PRIV"
+  exit 0
+fi
+
 case "$sql" in
-  "SELECT VERSION()") echo "8.0.40"; exit 0 ;;
+  "SELECT VERSION()") echo "${QL_VERSION:-8.0.40}"; exit 0 ;;
   *"FROM mysql.user"*) echo "caching_sha2_password"; exit 0 ;;
   *"SELECT 1"*) exit 0 ;;
   *"information_schema.tables"*)
@@ -90,6 +101,8 @@ prepare() {
   stub_mysql "$dir/bin/mysql"
   marker="$dir/schema-loaded.txt"
   : > "$marker"
+  priv="$dir/privileges-applied.txt"
+  : > "$priv"
 }
 
 # expect <scenario> <expected exit> <schema loaded?> <text in output> [extra env...]
@@ -101,11 +114,14 @@ expect() {
   shift 4
   prepare
   output=$(cd "$dir" && env PATH="$dir/bin:$PATH" QL_SCENARIO="$scenario" \
-             QL_MARKER="$marker" "$@" bash "$dir/bootstrap" 2>&1)
+             QL_MARKER="$marker" QL_PRIV="$priv" "$@" bash "$dir/bootstrap" 2>&1)
   status=$?
   loaded=no
   [ -s "$marker" ] && loaded=yes
-  printf '%-40s exit=%d schema_loaded=%s\n' "$scenario" "$status" "$loaded"
+  provisioned=no
+  [ -s "$priv" ] && provisioned=yes
+  printf '%-40s exit=%d schema_loaded=%s privileges_applied=%s\n' \
+    "$scenario" "$status" "$loaded" "$provisioned"
   if [ "$status" -ne "$want_status" ]; then
     printf '  FAIL: expected exit %d, got %d\n' "$want_status" "$status"
     printf '  output: %s\n' "$output"
@@ -114,6 +130,15 @@ expect() {
   fi
   if [ "$loaded" != "$want_schema" ]; then
     printf '  FAIL: expected schema_loaded=%s, got %s\n' "$want_schema" "$loaded"
+    failures=$((failures + 1))
+    return
+  fi
+  # The guard runs before the privileges file, so provisioning happens if and only
+  # if schema.sql is loaded.  A refusal that already reset the account password
+  # would show up here as provisioned=yes with schema_loaded=no.
+  if [ "$provisioned" != "$loaded" ]; then
+    printf '  FAIL: schema_loaded=%s but privileges_applied=%s; the guard ran after provisioning\n' \
+      "$loaded" "$provisioned"
     failures=$((failures + 1))
     return
   fi
@@ -145,6 +170,44 @@ expect populated 1 no "2 table(s) and 1 row(s)"
 expect populated 0 yes "MySQL 8.0.40" QLINK_REINIT=1
 # Nothing in the database at all: the one case bootstrap is for.
 expect no-schema 0 yes "MySQL 8.0.40"
+
+# Which privileges file the version boundary selects, and that the file it selects
+# is the one the server can run.  No database is involved: the stub records the
+# file's text.  These cases cover the 5.7.0-5.7.7 hole that a major.minor test
+# would send to the 8.0-shaped file.
+expect_privileges_file() {
+  want_version=$1
+  want_marker=$2
+  prepare
+  output=$(cd "$dir" && env PATH="$dir/bin:$PATH" QL_SCENARIO=no-schema \
+             QL_VERSION="$want_version" QL_MARKER="$marker" QL_PRIV="$priv" \
+             bash "$dir/bootstrap" 2>&1)
+  status=$?
+  printf '%-40s exit=%d\n' "version $want_version" "$status"
+  if [ "$status" -ne 0 ]; then
+    printf '  FAIL: expected exit 0, got %d\n' "$status"
+    printf '  output: %s\n' "$output"
+    failures=$((failures + 1))
+    return
+  fi
+  # The legacy file must create the database: GRANT alone does not, and the schema
+  # load below it runs `mysql -Dqlink`.
+  if ! grep -Fq 'CREATE DATABASE IF NOT EXISTS `qlink`;' "$priv"; then
+    printf '  FAIL: applied file does not create the qlink database\n'
+    failures=$((failures + 1))
+    return
+  fi
+  if ! grep -Fq "$want_marker" "$priv"; then
+    printf '  FAIL: applied file does not contain %s\n' "$want_marker"
+    failures=$((failures + 1))
+    return
+  fi
+}
+
+expect_privileges_file 5.6.51 "IDENTIFIED BY 'qlinkpass'"
+expect_privileges_file 5.7.7 "IDENTIFIED BY 'qlinkpass'"
+expect_privileges_file 5.7.8 "CREATE USER IF NOT EXISTS"
+expect_privileges_file 8.0.40 "CREATE USER IF NOT EXISTS"
 
 if [ "$failures" -ne 0 ]; then
   printf '\n%d case(s) failed\n' "$failures"

@@ -8,6 +8,26 @@ set -e
 # Q-Link server. It waits for MySQL to be ready before
 # attempting to connect.
 # ============================================================
+#
+# Destructive behaviour in this container entry point, recorded here and left in
+# place on purpose.  It is not part of the provisioning change that added the guard
+# to ./bootstrap, and fixing it needs its own change (see below).
+#
+# The "Applying schema..." step below runs on every container start, including on a
+# container restarted against a MySQL volume that already holds accounts, messages,
+# rooms or bulletins.  schema.sql starts with DROP TABLE IF EXISTS, so that start
+# deletes all of it.  skern.sql then runs over the emptied schema.
+#
+# ./bootstrap's guard does not cover this path: the entry point does not call it,
+# and it has no inspection of its own.  QLINK_SHOULD_CREATE_DB=false skips only the
+# privileges file (docker-compose.yml sets it to false, because the MySQL image
+# pre-creates the database); the schema load still runs and still drops the tables.
+#
+# Remediation, tracked separately from the provisioning change: either call
+# ./bootstrap (and let its guard decide), or apply an idempotent schema/migration
+# step instead of schema.sql.  Until then, do not point this container at a
+# database you want to keep.
+# ============================================================
 
 echo "=== Q-Link Reloaded Server ==="
 echo "Waiting for MySQL at ${QLINK_DB_HOST:-mysql}:${QLINK_DB_PORT:-3306}..."
